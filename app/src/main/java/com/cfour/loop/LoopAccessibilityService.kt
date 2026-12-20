@@ -11,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -128,43 +127,74 @@ class LoopAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun executeMacroStep() {
-        val root = rootInActiveWindow ?: return
-        val pkg = root.packageName?.toString() ?: ""
+    // Ekrandaki TÜM aktif pencereleri (YouTube + ytLove alt barı) birlikte toplar
+    private fun getAllRoots(): List<AccessibilityNodeInfo> {
+        val list = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            windows?.forEach { win ->
+                win.root?.let { list.add(it) }
+            }
+        } catch (_: Exception) {
+        }
+        rootInActiveWindow?.let {
+            if (list.isEmpty()) list.add(it)
+        }
+        return list
+    }
 
-        // 1. Durum: Geri sayım bitti, altta "Şimdi kanala abone olabilirsiniz." yazısı göründü
-        if (hasText(root, "Şimdi kanala abone olabilirsiniz")) {
+    private fun executeMacroStep() {
+        val roots = getAllRoots()
+        if (roots.isEmpty()) return
+
+        // 1. Durum: Geri sayım bitti, "Şimdi kanala abone olabilirsiniz" yazısı çıktı
+        val readyToSub = roots.any { hasText(it, "Şimdi kanala abone olabilirsiniz") }
+        if (readyToSub) {
             stepLock = true
             handler.postDelayed({
                 if (!isRunning) {
                     stepLock = false
                     return@postDelayed
                 }
-                val currentRoot = rootInActiveWindow
-                if (currentRoot != null) {
-                    // YouTube üzerindeki "Abone ol" butonuna bas
-                    clickSubscribeButton(currentRoot)
-                    // 1.5 saniye sonra alttaki "Uygulamaya Geri Dön" butonuna bas
+                val currentRoots = getAllRoots()
+                var subClicked = false
+                for (r in currentRoots) {
+                    if (clickSubscribeButton(r)) {
+                        subClicked = true
+                        break
+                    }
+                }
+
+                // Sadece Abone Ol'a basıldıysa (veya zaten aboneyse) 2 saniye sonra geri dön
+                val alreadySubbed = getAllRoots().any {
+                    hasText(it, "Abone olundu") || hasText(it, "Subscribed")
+                }
+
+                if (subClicked || alreadySubbed) {
                     handler.postDelayed({
-                        val afterSubRoot = rootInActiveWindow
-                        if (afterSubRoot != null) {
-                            clickByText(afterSubRoot, "Uygulamaya Geri Dön")
+                        for (r in getAllRoots()) {
+                            if (clickByText(r, "Uygulamaya Geri Dön")) break
                         }
                         handler.postDelayed({ stepLock = false }, 2500)
-                    }, 1500)
+                    }, 2000)
                 } else {
+                    // Henüz buton bulunamadıysa geri dönme, 1 saniye sonra tekrar dene
                     stepLock = false
                 }
-            }, 2000) // Yazı çıktıktan tam 2 saniye sonra işlem başlar
+            }, 2000)
             return
         }
 
-        // 2. Durum: ytLove ana ekranındayız ve geri sayım yok (3. Görsel)
-        if (!pkg.contains("youtube") && !hasText(root, "Saniye")) {
-            val clicked = clickMainSubscribeButton(root)
-            if (clicked) {
-                stepLock = true
-                handler.postDelayed({ stepLock = false }, 3500)
+        // 2. Durum: ytLove ana ekranındayız ve geri sayım başlamamış
+        val inYoutube = roots.any { it.packageName?.toString()?.contains("youtube") == true }
+        val countingDown = roots.any { hasText(it, "Saniye") }
+
+        if (!inYoutube && !countingDown) {
+            for (r in roots) {
+                if (clickMainSubscribeButton(r)) {
+                    stepLock = true
+                    handler.postDelayed({ stepLock = false }, 3500)
+                    break
+                }
             }
         }
     }
@@ -195,16 +225,26 @@ class LoopAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // YouTube içindeki "Abone ol" butonunu bulur (ekranın üst/orta kısmındaki)
     private fun clickSubscribeButton(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
-        val t = node.text?.toString()?.trim() ?: ""
-        val d = node.contentDescription?.toString()?.trim() ?: ""
-        if (t.equals("Abone ol", ignoreCase = true) || d.startsWith("Abone ol", ignoreCase = true)) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.top > 100 && rect.bottom < 1600) {
-                if (performClickOrTap(node)) return true
+        val pkg = node.packageName?.toString() ?: ""
+        if (pkg.contains("youtube")) {
+            val t = node.text?.toString()?.trim() ?: ""
+            val d = node.contentDescription?.toString()?.trim() ?: ""
+            val isSubText = t.equals("Abone ol", ignoreCase = true) ||
+                    t.equals("Subscribe", ignoreCase = true) ||
+                    d.startsWith("Abone ol", ignoreCase = true) ||
+                    d.startsWith("Subscribe", ignoreCase = true)
+
+            val already = t.contains("olundu", ignoreCase = true) ||
+                    t.contains("Subscribed", ignoreCase = true)
+
+            if (isSubText && !already) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.top > 80 && rect.bottom > rect.top) {
+                    if (performClickOrTap(node)) return true
+                }
             }
         }
         for (i in 0 until node.childCount) {
@@ -213,15 +253,13 @@ class LoopAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // ytLove ana arayüzündeki orta kırmızı "Abone Ol" butonunu bulur (alt sekmedeki menü ikonunu atlar)
     private fun clickMainSubscribeButton(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
         val t = node.text?.toString()?.trim() ?: ""
         if (t.equals("Abone Ol", ignoreCase = true)) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            // Alt navigasyon barındaki küçük "Abone Ol" sekmesini elemek için Y konumunu kontrol ediyoruz
-            if (rect.top in 400..1500) {
+            if (rect.top in 350..1600) {
                 if (performClickOrTap(node)) return true
             }
         }
@@ -246,7 +284,7 @@ class LoopAccessibilityService : AccessibilityService() {
                 moveTo(rect.centerX().toFloat(), rect.centerY().toFloat())
             }
             val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
                 .build()
             return dispatchGesture(gesture, null, null)
         }
