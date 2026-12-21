@@ -127,7 +127,6 @@ class LoopAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Ekrandaki TÜM aktif pencereleri (YouTube + ytLove alt barı) birlikte toplar
     private fun getAllRoots(): List<AccessibilityNodeInfo> {
         val list = mutableListOf<AccessibilityNodeInfo>()
         try {
@@ -146,7 +145,7 @@ class LoopAccessibilityService : AccessibilityService() {
         val roots = getAllRoots()
         if (roots.isEmpty()) return
 
-        // 1. Durum: Geri sayım bitti, "Şimdi kanala abone olabilirsiniz" yazısı çıktı
+        // 1. AŞAMA: Geri sayım bitti, altta "Şimdi kanala abone olabilirsiniz" yazısı çıktı
         val readyToSub = roots.any { hasText(it, "Şimdi kanala abone olabilirsiniz") }
         if (readyToSub) {
             stepLock = true
@@ -155,48 +154,80 @@ class LoopAccessibilityService : AccessibilityService() {
                     stepLock = false
                     return@postDelayed
                 }
-                val currentRoots = getAllRoots()
+
+                // YouTube'daki "Abone ol" butonuna bas
                 var subClicked = false
-                for (r in currentRoots) {
-                    if (clickSubscribeButton(r)) {
+                for (r in getAllRoots()) {
+                    if (clickYoutubeSubscribe(r)) {
                         subClicked = true
                         break
                     }
                 }
-
-                // Sadece Abone Ol'a basıldıysa (veya zaten aboneyse) 2 saniye sonra geri dön
-                val alreadySubbed = getAllRoots().any {
-                    hasText(it, "Abone olundu") || hasText(it, "Subscribed")
+                // Metinle bulunamazsa YouTube abone ol butonunun standart sağ-orta bölgesine dokun
+                if (!subClicked) {
+                    val w = resources.displayMetrics.widthPixels.toFloat()
+                    val h = resources.displayMetrics.heightPixels.toFloat()
+                    tapPoint(w * 0.82f, h * 0.42f)
                 }
 
-                if (subClicked || alreadySubbed) {
-                    handler.postDelayed({
-                        for (r in getAllRoots()) {
-                            if (clickByText(r, "Uygulamaya Geri Dön")) break
-                        }
-                        handler.postDelayed({ stepLock = false }, 2500)
-                    }, 2000)
-                } else {
-                    // Henüz buton bulunamadıysa geri dönme, 1 saniye sonra tekrar dene
-                    stepLock = false
-                }
+                // 2.5 saniye sonra ytLove'a kesin geri dönüş yap
+                handler.postDelayed({
+                    returnToYtLove()
+                }, 2500)
             }, 2000)
             return
         }
 
-        // 2. Durum: ytLove ana ekranındayız ve geri sayım başlamamış
+        // 2. AŞAMA: YouTube açık ve geri sayım hala devam ediyorsa bekle
         val inYoutube = roots.any { it.packageName?.toString()?.contains("youtube") == true }
-        val countingDown = roots.any { hasText(it, "Saniye") }
+        val returnBarVisible = roots.any { hasText(it, "Uygulamaya Geri Dön") }
+        if (inYoutube || returnBarVisible) return
 
-        if (!inYoutube && !countingDown) {
+        // 3. AŞAMA: ytLove ana ekranındayız ("Değiştir" butonu referans alınır, basılmaz)
+        val onYtLoveMain = roots.any { hasText(it, "Değiştir") }
+        if (onYtLoveMain) {
+            var clicked = false
             for (r in roots) {
                 if (clickMainSubscribeButton(r)) {
-                    stepLock = true
-                    handler.postDelayed({ stepLock = false }, 3500)
+                    clicked = true
                     break
                 }
             }
+            // Buton metni okunamazsa doğrudan kırmızı "Abone Ol" butonunun merkezine dokun
+            if (!clicked) {
+                val w = resources.displayMetrics.widthPixels.toFloat()
+                val h = resources.displayMetrics.heightPixels.toFloat()
+                tapPoint(w * 0.32f, h * 0.53f)
+            }
+            stepLock = true
+            handler.postDelayed({ stepLock = false }, 4000)
         }
+    }
+
+    private fun returnToYtLove() {
+        var clicked = false
+        for (r in getAllRoots()) {
+            if (clickByText(r, "Uygulamaya Geri Dön")) {
+                clicked = true
+                break
+            }
+        }
+        if (!clicked) {
+            val w = resources.displayMetrics.widthPixels.toFloat()
+            val h = resources.displayMetrics.heightPixels.toFloat()
+            tapPoint(w * 0.50f, h * 0.90f)
+        }
+
+        // Hala YouTube'daysa sistem GERİ tuşuyla ytLove'a dön
+        handler.postDelayed({
+            val stillInYoutube = getAllRoots().any {
+                it.packageName?.toString()?.contains("youtube") == true
+            }
+            if (stillInYoutube) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            handler.postDelayed({ stepLock = false }, 2500)
+        }, 1200)
     }
 
     private fun hasText(node: AccessibilityNodeInfo?, query: String): Boolean {
@@ -225,7 +256,7 @@ class LoopAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun clickSubscribeButton(node: AccessibilityNodeInfo?): Boolean {
+    private fun clickYoutubeSubscribe(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
         val pkg = node.packageName?.toString() ?: ""
         if (pkg.contains("youtube")) {
@@ -236,10 +267,7 @@ class LoopAccessibilityService : AccessibilityService() {
                     d.startsWith("Abone ol", ignoreCase = true) ||
                     d.startsWith("Subscribe", ignoreCase = true)
 
-            val already = t.contains("olundu", ignoreCase = true) ||
-                    t.contains("Subscribed", ignoreCase = true)
-
-            if (isSubText && !already) {
+            if (isSubText) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 if (rect.top > 80 && rect.bottom > rect.top) {
@@ -248,18 +276,24 @@ class LoopAccessibilityService : AccessibilityService() {
             }
         }
         for (i in 0 until node.childCount) {
-            if (clickSubscribeButton(node.getChild(i))) return true
+            if (clickYoutubeSubscribe(node.getChild(i))) return true
         }
         return false
     }
 
     private fun clickMainSubscribeButton(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
+        val screenHeight = resources.displayMetrics.heightPixels
         val t = node.text?.toString()?.trim() ?: ""
-        if (t.equals("Abone Ol", ignoreCase = true)) {
+        val d = node.contentDescription?.toString()?.trim() ?: ""
+
+        if (t.equals("Abone Ol", ignoreCase = true) || d.equals("Abone Ol", ignoreCase = true)) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (rect.top in 350..1600) {
+            val minTop = (screenHeight * 0.35).toInt()
+            val maxBottom = (screenHeight * 0.70).toInt()
+            if (rect.top > minTop && rect.bottom < maxBottom && rect.width() > 0 && rect.height() > 0) {
+                if (tapPoint(rect.centerX().toFloat(), rect.centerY().toFloat())) return true
                 if (performClickOrTap(node)) return true
             }
         }
@@ -267,6 +301,16 @@ class LoopAccessibilityService : AccessibilityService() {
             if (clickMainSubscribeButton(node.getChild(i))) return true
         }
         return false
+    }
+
+    private fun tapPoint(x: Float, y: Float): Boolean {
+        val path = Path().apply {
+            moveTo(x, y)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
+            .build()
+        return dispatchGesture(gesture, null, null)
     }
 
     private fun performClickOrTap(node: AccessibilityNodeInfo): Boolean {
@@ -280,13 +324,7 @@ class LoopAccessibilityService : AccessibilityService() {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
-            val path = Path().apply {
-                moveTo(rect.centerX().toFloat(), rect.centerY().toFloat())
-            }
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 100))
-                .build()
-            return dispatchGesture(gesture, null, null)
+            return tapPoint(rect.centerX().toFloat(), rect.centerY().toFloat())
         }
         return false
     }
