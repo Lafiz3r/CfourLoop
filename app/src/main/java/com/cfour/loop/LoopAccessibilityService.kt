@@ -216,7 +216,7 @@ class LoopAccessibilityService : AccessibilityService() {
 
     private fun spawnTargetView(index: Int, startX: Int, startY: Int) {
         val marker = TargetMarkerView(this, index)
-        val sizePx = (46 * resources.displayMetrics.density).toInt()
+        val sizePx = (44 * resources.displayMetrics.density).toInt()
 
         val params = WindowManager.LayoutParams(
             sizePx,
@@ -286,14 +286,38 @@ class LoopAccessibilityService : AccessibilityService() {
         infoText?.text = status
     }
 
+    private fun setMarkersTouchable(touchable: Boolean) {
+        val flag = if (touchable) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        targetViews.forEach { view ->
+            val p = view.layoutParamsRef
+            if (p != null) {
+                p.flags = flag
+                try {
+                    windowManager?.updateViewLayout(view, p)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun toggleMacro() {
         isRunning = !isRunning
         stepLock = false
+        setMarkersTouchable(!isRunning)
         startBtn?.apply {
             text = if (isRunning) "⏸ DURDUR" else "▶ BAŞLAT"
             setBackgroundColor(
                 if (isRunning) Color.parseColor("#dc2626") else Color.parseColor("#7e22ce")
             )
+        }
+        if (isRunning) {
+            infoText?.text = "ÇALIŞIYOR... Hedeflere basılıyor"
+        } else {
+            updateInfoLabel()
         }
     }
 
@@ -323,13 +347,11 @@ class LoopAccessibilityService : AccessibilityService() {
 
     private fun executeMacroStep() {
         val roots = getAllRoots()
-        if (roots.isEmpty()) return
 
-        // 1. AŞAMA: Geri sayım bitti, "Şimdi kanala abone olabilirsiniz" yazısı çıktı
+        // 1. AŞAMA: Geri sayım bitti, altta "Şimdi kanala abone olabilirsiniz" yazısı çıktı
         val readyToSub = roots.any { hasText(it, "Şimdi kanala abone olabilirsiniz") }
         if (readyToSub) {
             stepLock = true
-            // 2 saniye bekle -> 2. Hedefe (Yeşil Nokta - YT Abone Ol) bas
             handler.postDelayed({
                 if (!isRunning) {
                     stepLock = false
@@ -340,14 +362,12 @@ class LoopAccessibilityService : AccessibilityService() {
                     tapPoint(ytTarget.first, ytTarget.second)
                 }
 
-                // 2.5 saniye bekle -> 3. Hedefe (Mavi Kare - Uygulamaya Geri Dön) bas
                 handler.postDelayed({
                     val backTarget = getTargetCenter(2)
                     if (backTarget != null) {
                         tapPoint(backTarget.first, backTarget.second)
                     }
 
-                    // 1.2 saniye sonra hala YouTube'daysak yedek olarak sistem GERİ tuşuna bas
                     handler.postDelayed({
                         val stillInYoutube = getAllRoots().any {
                             it.packageName?.toString()?.contains("youtube") == true
@@ -367,15 +387,12 @@ class LoopAccessibilityService : AccessibilityService() {
         val returnBarVisible = roots.any { hasText(it, "Uygulamaya Geri Dön") }
         if (inYoutube || returnBarVisible) return
 
-        // 3. AŞAMA: ytLove ana ekranındayız -> 1. Hedefe (Turuncu Üçgen - Abone Ol) bas
-        val onYtLoveMain = roots.any { hasText(it, "Değiştir") }
-        if (onYtLoveMain) {
-            val mainTarget = getTargetCenter(0)
-            if (mainTarget != null) {
-                tapPoint(mainTarget.first, mainTarget.second)
-                stepLock = true
-                handler.postDelayed({ stepLock = false }, 4000)
-            }
+        // 3. AŞAMA: ytLove ana ekranındayız -> 1. Hedefe (▲ 1) dokun
+        val mainTarget = getTargetCenter(0)
+        if (mainTarget != null) {
+            tapPoint(mainTarget.first, mainTarget.second)
+            stepLock = true
+            handler.postDelayed({ stepLock = false }, 4000)
         }
     }
 
@@ -397,7 +414,7 @@ class LoopAccessibilityService : AccessibilityService() {
             moveTo(x, y)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 120))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 180))
             .build()
         return dispatchGesture(gesture, null, null)
     }
@@ -430,7 +447,7 @@ class LoopAccessibilityService : AccessibilityService() {
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 28f
+            textSize = 26f
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
@@ -443,7 +460,6 @@ class LoopAccessibilityService : AccessibilityService() {
 
             when (index) {
                 0 -> {
-                    // 1. Hedef: Turuncu Üçgen (Arayüz Abone Ol)
                     fillPaint.color = Color.parseColor("#f97316")
                     val path = Path().apply {
                         moveTo(w / 2f, pad)
@@ -456,7 +472,6 @@ class LoopAccessibilityService : AccessibilityService() {
                     canvas.drawText("1", w / 2f, h * 0.76f, textPaint)
                 }
                 1 -> {
-                    // 2. Hedef: Yeşil Nokta (YouTube Abone Ol)
                     fillPaint.color = Color.parseColor("#22c55e")
                     val r = (w / 2f) - pad
                     canvas.drawCircle(w / 2f, h / 2f, r, fillPaint)
@@ -464,7 +479,6 @@ class LoopAccessibilityService : AccessibilityService() {
                     canvas.drawText("2", w / 2f, h * 0.60f, textPaint)
                 }
                 else -> {
-                    // 3. Hedef: Mavi Kare (Uygulamaya Geri Dön)
                     fillPaint.color = Color.parseColor("#3b82f6")
                     canvas.drawRect(pad, pad, w - pad, h - pad, fillPaint)
                     canvas.drawRect(pad, pad, w - pad, h - pad, strokePaint)
