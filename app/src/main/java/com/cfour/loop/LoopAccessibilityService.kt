@@ -27,6 +27,12 @@ class LoopAccessibilityService : AccessibilityService() {
         var instance: LoopAccessibilityService? = null
     }
 
+    private enum class MacroState {
+        IDLE,
+        WAITING_COUNTDOWN,
+        EXECUTING_SUB_AND_RETURN
+    }
+
     private var windowManager: WindowManager? = null
     private var controlPanel: LinearLayout? = null
     private var startBtn: Button? = null
@@ -34,7 +40,8 @@ class LoopAccessibilityService : AccessibilityService() {
 
     private val targetViews = mutableListOf<TargetMarkerView>()
     private var isRunning = false
-    private var stepLock = false
+    private var currentState = MacroState.IDLE
+    private var lastMainClickTime = 0L
     private val handler = Handler(Looper.getMainLooper())
 
     private val prefs by lazy {
@@ -43,8 +50,8 @@ class LoopAccessibilityService : AccessibilityService() {
 
     private val loopRunnable = object : Runnable {
         override fun run() {
-            if (isRunning && !stepLock) {
-                executeMacroStep()
+            if (isRunning) {
+                executeStateMachine()
             }
             handler.postDelayed(this, 1000)
         }
@@ -306,7 +313,8 @@ class LoopAccessibilityService : AccessibilityService() {
 
     private fun toggleMacro() {
         isRunning = !isRunning
-        stepLock = false
+        currentState = MacroState.IDLE
+        lastMainClickTime = 0L
         setMarkersTouchable(!isRunning)
         startBtn?.apply {
             text = if (isRunning) "⏸ DURDUR" else "▶ BAŞLAT"
@@ -315,7 +323,7 @@ class LoopAccessibilityService : AccessibilityService() {
             )
         }
         if (isRunning) {
-            infoText?.text = "ÇALIŞIYOR... Hedeflere basılıyor"
+            infoText?.text = "DURUM: Başlatıldı..."
         } else {
             updateInfoLabel()
         }
@@ -345,54 +353,74 @@ class LoopAccessibilityService : AccessibilityService() {
         return Pair(cx, cy)
     }
 
-    private fun executeMacroStep() {
-        val roots = getAllRoots()
+    private fun executeStateMachine() {
+        if (currentState == MacroState.EXECUTING_SUB_AND_RETURN) return
 
-        // 1. AŞAMA: Geri sayım bitti, altta "Şimdi kanala abone olabilirsiniz" yazısı çıktı
+        val roots = getAllRoots()
+        val inYoutube = roots.any { it.packageName?.toString()?.contains("youtube") == true }
         val readyToSub = roots.any { hasText(it, "Şimdi kanala abone olabilirsiniz") }
+        val hasReturnBar = roots.any {
+            hasText(it, "Uygulamaya Geri Dön") || hasText(it, "abone olabilirsiniz")
+        }
+        val onYtLoveMain = !inYoutube && !hasReturnBar && roots.any { hasText(it, "Değiştir") }
+
+        // 1. DURUM: Geri sayım bitti ve "Şimdi kanala abone olabilirsiniz" yazısı çıktı
         if (readyToSub) {
-            stepLock = true
+            currentState = MacroState.EXECUTING_SUB_AND_RETURN
+            infoText?.text = "DURUM: Süre bitti -> ●2 Abone Olunuyor"
+
             handler.postDelayed({
-                if (!isRunning) {
-                    stepLock = false
-                    return@postDelayed
-                }
+                if (!isRunning) return@postDelayed
                 val ytTarget = getTargetCenter(1)
                 if (ytTarget != null) {
                     tapPoint(ytTarget.first, ytTarget.second)
                 }
 
+                // 2.5 saniye sonra 3 numaralı hedefe (■3 Geri Dön) bas
                 handler.postDelayed({
+                    if (!isRunning) return@postDelayed
+                    infoText?.text = "DURUM: ■3 Uygulamaya Dönülüyor"
                     val backTarget = getTargetCenter(2)
                     if (backTarget != null) {
                         tapPoint(backTarget.first, backTarget.second)
                     }
 
+                    // 1.5 saniye sonra hala YouTube'daysak sistem GERİ tuşunu kullan
                     handler.postDelayed({
-                        val stillInYoutube = getAllRoots().any {
+                        if (!isRunning) return@postDelayed
+                        val stillYt = getAllRoots().any {
                             it.packageName?.toString()?.contains("youtube") == true
                         }
-                        if (stillInYoutube) {
+                        if (stillYt) {
                             performGlobalAction(GLOBAL_ACTION_BACK)
                         }
-                        handler.postDelayed({ stepLock = false }, 2200)
-                    }, 1200)
+                        lastMainClickTime = System.currentTimeMillis()
+                        currentState = MacroState.IDLE
+                    }, 1500)
                 }, 2500)
             }, 2000)
             return
         }
 
-        // 2. AŞAMA: YouTube açık ve geri sayım devam ediyorsa bekle
-        val inYoutube = roots.any { it.packageName?.toString()?.contains("youtube") == true }
-        val returnBarVisible = roots.any { hasText(it, "Uygulamaya Geri Dön") }
-        if (inYoutube || returnBarVisible) return
+        // 2. DURUM: YouTube açık veya geri sayım devam ediyor -> KESİNLİKLE HİÇBİR YERE BASMA
+        if (inYoutube || hasReturnBar) {
+            currentState = MacroState.WAITING_COUNTDOWN
+            infoText?.text = "DURUM: Geri sayım bekleniyor..."
+            return
+        }
 
-        // 3. AŞAMA: ytLove ana ekranındayız -> 1. Hedefe (▲ 1) dokun
-        val mainTarget = getTargetCenter(0)
-        if (mainTarget != null) {
-            tapPoint(mainTarget.first, mainTarget.second)
-            stepLock = true
-            handler.postDelayed({ stepLock = false }, 4000)
+        // 3. DURUM: ytLove ana ekranındayız ("Değiştir" yazısı görünüyor) -> ▲1 hedefine SADECE 1 KEZ bas
+        if (onYtLoveMain) {
+            val now = System.currentTimeMillis()
+            if (now - lastMainClickTime < 5000) return
+
+            val mainTarget = getTargetCenter(0)
+            if (mainTarget != null) {
+                lastMainClickTime = now
+                currentState = MacroState.WAITING_COUNTDOWN
+                infoText?.text = "DURUM: ▲1 Arayüz Abone Ol basıldı"
+                tapPoint(mainTarget.first, mainTarget.second)
+            }
         }
     }
 
@@ -414,7 +442,7 @@ class LoopAccessibilityService : AccessibilityService() {
             moveTo(x, y)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 180))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 150))
             .build()
         return dispatchGesture(gesture, null, null)
     }
@@ -423,6 +451,7 @@ class LoopAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         isRunning = false
+        currentState = MacroState.IDLE
     }
 
     override fun onDestroy() {
