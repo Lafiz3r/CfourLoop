@@ -30,16 +30,18 @@ class LoopAccessibilityService : AccessibilityService() {
     private enum class MacroState {
         IDLE,
         WAITING_COUNTDOWN,
-        EXECUTING_SUB_AND_RETURN
+        EXECUTING_ACTION_AND_RETURN
     }
 
     private var windowManager: WindowManager? = null
     private var controlPanel: LinearLayout? = null
     private var startBtn: Button? = null
+    private var modeBtn: Button? = null
     private var infoText: TextView? = null
 
     private val targetViews = mutableListOf<TargetMarkerView>()
     private var isRunning = false
+    private var isLikeMode = false
     private var currentState = MacroState.IDLE
     private var lastMainClickTime = 0L
     private val handler = Handler(Looper.getMainLooper())
@@ -60,6 +62,7 @@ class LoopAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        isLikeMode = prefs.getBoolean("is_like_mode", false)
         setupControlPanel()
         restoreSavedTargets()
         handler.post(loopRunnable)
@@ -91,28 +94,39 @@ class LoopAccessibilityService : AccessibilityService() {
 
             startBtn = Button(this).apply {
                 text = "▶ BAŞLAT"
-                textSize = 12f
+                textSize = 11f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#7e22ce"))
-                setPadding(22, 10, 22, 10)
+                setPadding(18, 10, 18, 10)
                 setOnClickListener { toggleMacro() }
+            }
+
+            modeBtn = Button(this).apply {
+                text = if (isLikeMode) "👍 LIKE" else "🔔 ABONE"
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(
+                    if (isLikeMode) Color.parseColor("#2563eb") else Color.parseColor("#ea580c")
+                )
+                setPadding(18, 10, 18, 10)
+                setOnClickListener { toggleMode() }
             }
 
             val plusBtn = Button(this).apply {
                 text = "+"
-                textSize = 15f
+                textSize = 14f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#16a34a"))
-                setPadding(24, 8, 24, 8)
+                setPadding(22, 8, 22, 8)
                 setOnClickListener { addNextTarget() }
             }
 
             val minusBtn = Button(this).apply {
                 text = "-"
-                textSize = 15f
+                textSize = 14f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#dc2626"))
-                setPadding(26, 8, 26, 8)
+                setPadding(24, 8, 24, 8)
                 setOnClickListener { removeLastTarget() }
             }
 
@@ -120,15 +134,15 @@ class LoopAccessibilityService : AccessibilityService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(6, 0, 6, 0)
+                setMargins(6, 0, 0, 0)
             }
 
             row.addView(startBtn)
+            row.addView(modeBtn, btnParams)
             row.addView(plusBtn, btnParams)
             row.addView(minusBtn, btnParams)
 
             infoText = TextView(this).apply {
-                text = "▲1:Arayüz | ●2:YT Abone | ■3:Geri Dön"
                 textSize = 10f
                 setTextColor(Color.parseColor("#d1d5db"))
                 setPadding(4, 8, 4, 0)
@@ -145,8 +159,8 @@ class LoopAccessibilityService : AccessibilityService() {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = 30
-                y = 140
+                x = 24
+                y = 130
             }
 
             var initialX = 0
@@ -174,8 +188,21 @@ class LoopAccessibilityService : AccessibilityService() {
             }
 
             windowManager?.addView(controlPanel, panelParams)
+            updateInfoLabel()
         } catch (_: Exception) {
         }
+    }
+
+    private fun toggleMode() {
+        isLikeMode = !isLikeMode
+        prefs.edit().putBoolean("is_like_mode", isLikeMode).apply()
+        modeBtn?.apply {
+            text = if (isLikeMode) "👍 LIKE" else "🔔 ABONE"
+            setBackgroundColor(
+                if (isLikeMode) Color.parseColor("#2563eb") else Color.parseColor("#ea580c")
+            )
+        }
+        updateInfoLabel()
     }
 
     private fun restoreSavedTargets() {
@@ -196,12 +223,12 @@ class LoopAccessibilityService : AccessibilityService() {
 
         val defaultX = when (idx) {
             0 -> (w * 0.28).toInt()
-            1 -> (w * 0.78).toInt()
+            1 -> if (isLikeMode) (w * 0.48).toInt() else (w * 0.30).toInt()
             else -> (w * 0.46).toInt()
         }
         val defaultY = when (idx) {
             0 -> (h * 0.51).toInt()
-            1 -> (h * 0.42).toInt()
+            1 -> (h * 0.44).toInt()
             else -> (h * 0.88).toInt()
         }
 
@@ -284,11 +311,12 @@ class LoopAccessibilityService : AccessibilityService() {
     }
 
     private fun updateInfoLabel() {
+        val actionLabel = if (isLikeMode) "YT Like (👍)" else "YT Abone"
         val status = when (targetViews.size) {
-            0 -> "▲1:Arayüz | ●2:YT Abone | ■3:Geri Dön (+ Bas)"
-            1 -> "▲1 Hazır | ●2:YT Abone için + bas"
+            0 -> "▲1:Arayüz | ●2:$actionLabel | ■3:Geri Dön (+ Bas)"
+            1 -> "▲1 Hazır | ●2:$actionLabel için + bas"
             2 -> "▲1 & ●2 Hazır | ■3:Geri Dön için + bas"
-            else -> "▲1:Arayüz | ●2:YT | ■3:Geri Dön (HAZIR)"
+            else -> "▲1:Arayüz | ●2:$actionLabel | ■3:Geri Dön (HAZIR)"
         }
         infoText?.text = status
     }
@@ -323,7 +351,8 @@ class LoopAccessibilityService : AccessibilityService() {
             )
         }
         if (isRunning) {
-            infoText?.text = "DURUM: Başlatıldı..."
+            val modeText = if (isLikeMode) "LIKE" else "ABONE"
+            infoText?.text = "DURUM: $modeText Modu Başlatıldı..."
         } else {
             updateInfoLabel()
         }
@@ -354,20 +383,34 @@ class LoopAccessibilityService : AccessibilityService() {
     }
 
     private fun executeStateMachine() {
-        if (currentState == MacroState.EXECUTING_SUB_AND_RETURN) return
+        if (currentState == MacroState.EXECUTING_ACTION_AND_RETURN) return
 
         val roots = getAllRoots()
         val inYoutube = roots.any { it.packageName?.toString()?.contains("youtube") == true }
-        val readyToSub = roots.any { hasText(it, "Şimdi kanala abone olabilirsiniz") }
-        val hasReturnBar = roots.any {
-            hasText(it, "Uygulamaya Geri Dön") || hasText(it, "abone olabilirsiniz")
+
+        // Süre bittiğinde çıkan uyarı (Hem Abone hem Like modu için)
+        val readyToAct = roots.any {
+            hasText(it, "Şimdi kanala abone olabilirsiniz") ||
+                    hasText(it, "videoyu beğenebilirsiniz") ||
+                    hasText(it, "beğenebilirsiniz")
         }
+
+        val hasReturnBar = roots.any {
+            hasText(it, "Uygulamaya Geri Dön") ||
+                    hasText(it, "abone olabilirsiniz") ||
+                    hasText(it, "beğenebilirsiniz")
+        }
+
         val onYtLoveMain = !inYoutube && !hasReturnBar && roots.any { hasText(it, "Değiştir") }
 
-        // 1. DURUM: Geri sayım bitti ve "Şimdi kanala abone olabilirsiniz" yazısı çıktı
-        if (readyToSub) {
-            currentState = MacroState.EXECUTING_SUB_AND_RETURN
-            infoText?.text = "DURUM: Süre bitti -> ●2 Abone Olunuyor"
+        // 1. DURUM: Geri sayım bitti -> Seçili moda göre 2 numaralı hedefe (●2) bas
+        if (readyToAct) {
+            currentState = MacroState.EXECUTING_ACTION_AND_RETURN
+            infoText?.text = if (isLikeMode) {
+                "DURUM: Süre bitti -> ●2 Like Basılıyor"
+            } else {
+                "DURUM: Süre bitti -> ●2 Abone Olunuyor"
+            }
 
             handler.postDelayed({
                 if (!isRunning) return@postDelayed
@@ -402,14 +445,14 @@ class LoopAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. DURUM: YouTube açık veya geri sayım devam ediyor -> KESİNLİKLE HİÇBİR YERE BASMA
+        // 2. DURUM: YouTube açık veya geri sayım devam ediyor -> Bekle
         if (inYoutube || hasReturnBar) {
             currentState = MacroState.WAITING_COUNTDOWN
             infoText?.text = "DURUM: Geri sayım bekleniyor..."
             return
         }
 
-        // 3. DURUM: ytLove ana ekranındayız ("Değiştir" yazısı görünüyor) -> ▲1 hedefine SADECE 1 KEZ bas
+        // 3. DURUM: ytLove ana ekranındayız -> ▲1 hedefine SADECE 1 KEZ bas
         if (onYtLoveMain) {
             val now = System.currentTimeMillis()
             if (now - lastMainClickTime < 5000) return
@@ -418,7 +461,11 @@ class LoopAccessibilityService : AccessibilityService() {
             if (mainTarget != null) {
                 lastMainClickTime = now
                 currentState = MacroState.WAITING_COUNTDOWN
-                infoText?.text = "DURUM: ▲1 Arayüz Abone Ol basıldı"
+                infoText?.text = if (isLikeMode) {
+                    "DURUM: ▲1 Arayüz Beğen basıldı"
+                } else {
+                    "DURUM: ▲1 Arayüz Abone Ol basıldı"
+                }
                 tapPoint(mainTarget.first, mainTarget.second)
             }
         }
